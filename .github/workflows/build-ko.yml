@@ -159,8 +159,8 @@ jobs:
           mkdir -p external/cvchg
           cp ../cvchg-module/src/cvchg.c external/cvchg/
           cat > external/cvchg/Makefile <<'MK'
-obj-m += cvchg.o
-MK
+          obj-m += cvchg.o
+          MK
 
           echo "=== 编译外置模块 ==="
           make -j"$(nproc)" M="$PWD/external/cvchg" modules 2>&1 | tail -40
