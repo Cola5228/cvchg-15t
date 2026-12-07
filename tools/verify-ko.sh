@@ -40,11 +40,13 @@ GOT_RAW=$(readelf -SW "$KO" 2>/dev/null |
 if [ -z "$GOT_RAW" ]; then
 	bad "读不到 .gnu.linkonce.this_module 节"
 else
-	GOT_NORM=$(printf '0x%x' "$((16#$GOT_RAW))" 2>/dev/null || echo "$GOT_RAW")
-	if [ "$GOT_NORM" = "$EXPECT_SIZE" ]; then
-		ok "struct module 大小 = $GOT_NORM (1600 字节)"
+	# 纯字符串归一化比较，避免 POSIX sh 不支持 16# 前缀算术
+	GOT_NORM=$(printf '%s' "$GOT_RAW" | tr 'A-F' 'a-f' | sed 's/^0*//')
+	EXPECT_NORM=$(printf '%s' "$EXPECT_SIZE" | tr 'A-F' 'a-f' | sed 's/^0*//')
+	if [ "$GOT_NORM" = "$EXPECT_NORM" ]; then
+		ok "struct module 大小 = 0x$GOT_NORM (1600 字节)"
 	else
-		bad "struct module 大小 = $GOT_NORM，期望 $EXPECT_SIZE"
+		bad "struct module 大小 = 0x$GOT_NORM，期望 0x$EXPECT_NORM"
 		note "0x600 是一加13/6.6 内核的值，差 64 字节会让 insmod 报 Exec format error"
 	fi
 fi

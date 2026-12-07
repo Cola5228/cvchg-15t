@@ -85,6 +85,17 @@ jobs:
           sed -i '/^CONFIG_MODULE_SIG_PROTECT_LIST=/d' .config
           sed -i 's/^CONFIG_MODULE_SIG_ALL=.*/# CONFIG_MODULE_SIG_ALL is not set/' .config
 
+          # ---- 让 vermagic 与设备逐字一致 ----
+          # 设备: 6.12.69-android16-6-o-gd49c9d7602d2-4k
+          #        └KERNELVERSION┘└──── CONFIG_LOCALVERSION ────┘
+          # GKI 树是 6.12.53 且 LOCALVERSION_AUTO=y 会附加git哈希，
+          # 因此：改 SUBLEVEL=69、关闭 AUTO、把整段后缀写进 LOCALVERSION。
+          sed -i 's/^SUBLEVEL = .*/SUBLEVEL = 69/' Makefile
+          sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-android16-6-o-gd49c9d7602d2-4k"/' .config
+          sed -i 's/^CONFIG_LOCALVERSION_AUTO=.*/# CONFIG_LOCALVERSION_AUTO is not set/' .config
+          grep -E '^SUBLEVEL' Makefile
+          grep -E '^CONFIG_LOCALVERSION' .config
+
           echo "--- struct module 相关 CONFIG ---"
           for k in STACKTRACE_BUILD_ID ARCH_USES_CFI_TRAPS KALLSYMS SMP \
                    DEBUG_INFO_BTF_MODULES MODVERSIONS LOCALVERSION LOCALVERSION_AUTO; do
@@ -134,9 +145,9 @@ jobs:
           make -j"$(nproc)" ARCH=arm64 LLVM=1 scripts/module.lds
           ls -la scripts/module.lds
 
-          echo "=== 强制写回设备 vermagic ==="
-          echo "$DEVICE_UTS_RELEASE" > include/config/kernel.release
-          echo "kernel.release = $(cat include/config/kernel.release)"
+          echo "=== 核对生成的 kernel.release ==="
+          echo "kernel.release = $(cat include/config/kernel.release 2>/dev/null || echo '(未生成)')"
+          echo "期望          = $DEVICE_UTS_RELEASE"
 
           echo "=== 注入设备符号表 ==="
           zcat ../cvchg-module/abi/Module.symvers.gz > Module.symvers
