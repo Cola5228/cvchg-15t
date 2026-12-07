@@ -155,14 +155,17 @@ jobs:
           export LLVM=1
           [ -n "${CLANG_DIR:-}" ] && { export CC="$CLANG_DIR/clang"; export LD="$CLANG_DIR/ld.lld"; }
 
-          mkdir -p external/cvchg
-          cp ../cvchg-module/src/cvchg.c external/cvchg/
-          printf 'obj-m += cvchg.o\n' > external/cvchg/Makefile
+          # 模块目录放在内核树之外（kbuild 官方推荐的 M= 用法）
+          SRC=/tmp/cvchg-src
+          rm -rf "$SRC" && mkdir -p "$SRC"
+          cp ../cvchg-module/src/cvchg.c "$SRC/"
+          printf 'obj-m += cvchg.o\n' > "$SRC/Makefile"
 
-          make -j"$(nproc)" ARCH=arm64 LLVM=1 M="$PWD/external/cvchg" modules
+          make -j"$(nproc)" ARCH=arm64 LLVM=1 M="$SRC" modules
 
-          ls -la external/cvchg/*.ko
-          cp external/cvchg/cvchg.ko ../cvchg-built.ko
+          echo "=== 产物 ==="
+          ls -la "$SRC"/*.ko
+          cp "$SRC/cvchg.ko" ../cvchg-built.ko
           echo "产物大小: $(stat -c%s ../cvchg-built.ko) bytes"
 
       - name: ABI 核验
