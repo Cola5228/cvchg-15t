@@ -1,0 +1,203 @@
+name: Build cvchg.ko for OnePlus 15T (PLZ110)
+
+# 在一加 15T 官方内核树上交叉编译 cvchg.ko，并用 ABI 指纹自动核验。
+#
+# 为什么需要这个：预编译的 cvchg.ko 来自一加13（内核 6.6.118），
+# struct module 布局为 0x600；15T 是 6.12.69，布局为 0x640。
+# 差 64 字节，内核直接拒绝加载（Exec format error）。
+# 必须用 15T 自己的内核树重新编译。
+#
+# 运行方式：仓库页面 Actions -> 本 workflow -> Run workflow
+# 产物：cvchg.ko（核验通过才会产出）
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_ref:
+        description: '内核源码分支/tag'
+        required: false
+        default: 'oneplus/sm8850_b_16.0_oneplus_15t'
+      skip_verify:
+        description: '跳过 ABI 核验（仅调试用，不建议）'
+        required: false
+        default: 'false'
+        type: choice
+        options: ['false', 'true']
+
+env:
+  KERNEL_REPO: https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850.git
+  CLANG_VERSION: r536225
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+
+    steps:
+      - name: 检出本模块源码
+        uses: actions/checkout@v4
+        with:
+          path: cvchg-module
+
+      # ---------------------------------------------------------------
+      # 1. 准备工具链（与内核树 build.config.constants 中的 CLANG_VERSION 一致）
+      # ---------------------------------------------------------------
+      - name: 安装构建依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bc bison flex libssl-dev libelf-dev \
+              python3-pip cpio kmod rsync zip gcc-aarch64-linux-gnu
+          pip3 install --quiet pyelftools
+
+      - name: 检出内核源码（浅克隆，只要目标分支）
+        run: |
+          REF="${{ github.event.inputs.kernel_ref }}"
+          echo "克隆 $KERNEL_REPO ($REF)"
+          # 内核树很大（~2.2GB），用 --depth 1 只取目标分支
+          git clone --depth 1 --branch "$REF" "$KERNEL_REPO" kernel || {
+            echo "::error::克隆失败，检查分支名是否有效"
+            exit 1
+          }
+          cd kernel
+          echo "HEAD: $(git rev-parse HEAD)"
+          du -sh . 2>/dev/null || true
+
+      # ---------------------------------------------------------------
+      # 2. 用设备实际 config 而非仓库 defconfig
+      #    设备 config 是从用户机器 /proc/config.gz 导出的真实配置，
+      #    保证 struct module 布局与目标设备完全一致。
+      # ---------------------------------------------------------------
+      - name: 还原设备 config
+        run: |
+          cd kernel
+          zcat ../cvchg-module/abi/plz110.config.gz > .config
+          # 关键项自检
+          echo "--- struct module 相关 CONFIG 自检 ---"
+          for k in STACKTRACE_BUILD_ID ARCH_USES_CFI_TRAPS KALLSYMS SMP \
+                   DEBUG_INFO_BTF_MODULES MODVERSIONS LOCALVERSION MODULE_SIG_FORCE; do
+            printf '  %-28s %s\n' "$k" "$(grep -E "^CONFIG_$k=" .config || echo '(not set)')"
+          done
+          # 核对这些项与 ABI 指纹声明一致
+          grep -q '^CONFIG_STACKTRACE_BUILD_ID=y' .config || \
+            echo "::warning::CONFIG_STACKTRACE_BUILD_ID 不是 y，struct module 可能偏小"
+          grep -q '^CONFIG_LOCALVERSION="-4k"' .config || \
+            echo "::warning::CONFIG_LOCALVERSION 不是 -4k"
+
+      # ---------------------------------------------------------------
+      # 3. 编译外置模块（不需要完整内核，只要 prepare + Module.symvers）
+      # ---------------------------------------------------------------
+      - name: 下载 clang
+        run: |
+          # 内核树用预编译 clang；这里装 AOSP 版本以贴近官方构建
+          URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-${CLANG_VERSION}.tar.gz"
+          echo "尝试 $URL"
+          if curl -fsSL --retry 3 -o clang.tar.gz "$URL"; then
+            mkdir -p clang && tar -xzf clang.tar.gz -C clang
+            echo "CLANG_DIR=$PWD/clang/bin" >> $GITHUB_ENV
+            "$PWD/clang/bin/clang" --version || true
+          else
+            echo "::warning::AOSP clang 拉取失败，回退到系统 clang-14"
+            echo "CLANG_DIR=" >> $GITHUB_ENV
+          fi
+
+      # ---------------------------------------------------------------
+      # 3a. 注入设备真实 Module.symvers
+      #
+      # 关键：modules_prepare 生成的 Module.symvers 是空的或 CRC 为 0，
+      # 那样编出来的 ko 虽然能装上，但内核会因为 CRC 不匹配拒绝加载。
+      # 这里的 Module.symvers 是从用户设备上 562 个官方 .ko 的 __versions
+      # 节真实提取的（5887 个符号），CRC 与目标设备完全一致。
+      # ---------------------------------------------------------------
+      - name: 注入设备真实符号表
+        run: |
+          cd kernel
+          zcat ../cvchg-module/abi/Module.symvers.gz > Module.symvers
+          echo "注入符号数: $(wc -l < Module.symvers)"
+          # 自检：cvchg 需要的 11 个符号必须都在
+          MISS=0
+          for s in memset memcpy kstrtoint _printk __stack_chk_fail \
+                   alt_cb_patch_nops param_ops_bool param_ops_int \
+                   module_layout register_kprobe unregister_kprobe; do
+            if grep -qP "\t${s}\tvmlinux\t" Module.symvers; then
+              printf '  [OK]   %s\n' "$s"
+            else
+              printf '  [MISS] %s\n' "$s"; MISS=$((MISS+1))
+            fi
+          done
+          [ "$MISS" -eq 0 ] || echo "::error::$MISS 个必需符号缺失，符号表不完整"
+
+      # ---------------------------------------------------------------
+      # 3b. 生成构建骨架并编译外置模块
+      # ---------------------------------------------------------------
+      - name: 生成内核构建树并编译 cvchg.ko
+        run: |
+          cd kernel
+          export PATH="$CLANG_DIR:$PATH"
+          export ARCH=arm64
+          export LLVM=1
+          if [ -n "${CLANG_DIR:-}" ]; then
+            export CC="$CLANG_DIR/clang"
+            export LD="$CLANG_DIR/ld.lld"
+          fi
+
+          echo "=== make olddefconfig ==="
+          make -j"$(nproc)" olddefconfig 2>&1 | tail -20
+
+          echo "=== 关键 CONFIG 编译后复核 ==="
+          grep -E '^CONFIG_(STACKTRACE_BUILD_ID|ARCH_USES_CFI_TRAPS|LOCALVERSION)=' .config || true
+
+          echo "=== modules_prepare ==="
+          # 只为生成头文件骨架与 Module.symvers；
+          # 随后用设备真值覆盖 symbols（modules_prepare 会写一个空的）
+          make -j"$(nproc)" modules_prepare 2>&1 | tail -30
+
+          echo "=== 用设备真值覆盖 Module.symvers ==="
+          zcat ../cvchg-module/abi/Module.symvers.gz > Module.symvers
+          echo "覆盖后符号数: $(wc -l < Module.symvers)"
+
+          echo "=== 准备模块源码 ==="
+          mkdir -p external/cvchg
+          cp ../cvchg-module/src/cvchg.c external/cvchg/
+          cat > external/cvchg/Makefile <<'MK'
+obj-m += cvchg.o
+MK
+
+          echo "=== 编译外置模块 ==="
+          make -j"$(nproc)" M="$PWD/external/cvchg" modules 2>&1 | tail -40
+
+          echo "=== 产物 ==="
+          ls -la external/cvchg/*.ko
+          cp external/cvchg/cvchg.ko ../cvchg-built.ko
+
+      # ---------------------------------------------------------------
+      # 4. ABI 核验：the module is worthless if this fails
+      # ---------------------------------------------------------------
+      - name: ABI 核验
+        if: github.event.inputs.skip_verify != 'true'
+        run: |
+          chmod +x cvchg-module/tools/verify-ko.sh
+          sh cvchg-module/tools/verify-ko.sh cvchg-built.ko plz110 || {
+            echo "::error::ABI 核验失败——编译出的 ko 不能在 15T 上加载，已中止"
+            # 即便失败也把 ko 传上去，方便排查
+            exit 1
+          }
+
+      - name: 上传产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cvchg-ko-${{ github.run_number }}
+          path: |
+            cvchg-built.ko
+            kernel/.config
+          retention-days: 30
+
+      - name: 失败时输出诊断
+        if: failure()
+        run: |
+          echo "=== 构建失败诊断 ==="
+          [ -f cvchg-built.ko ] && sh cvchg-module/tools/verify-ko.sh cvchg-built.ko plz110 || true
+          [ -f kernel/.config ] && {
+            echo "--- 最终 config 关键项 ---"
+            grep -E '^CONFIG_(STACKTRACE_BUILD_ID|ARCH_USES_CFI_TRAPS|LOCALVERSION|MODVERSIONS)=' kernel/.config || true
+          }

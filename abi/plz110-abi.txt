@@ -1,0 +1,68 @@
+# 一加 15T (PLZ110) 内核 ABI 指纹
+# 用途：编译 cvchg.ko 后核对，全部匹配才能加载
+# 提取方式：从设备上同源编译的官方 .ko 反推（非猜测）
+
+## 内核标识
+uname_r        = 6.12.69-android16-6-g5fd39602326e-ab16372235-4k
+vermagic       = 6.12.69-android16-6-o-gd49c9d7602d2-4k SMP preempt mod_unload modversions aarch64
+kmi            = android16-6
+android        = 16 (SDK 37)
+config         = /proc/config.gz 可取（8152 行）
+CONFIG_LOCALVERSION="-4k"
+CONFIG_MODVERSIONS=y
+CONFIG_MODULE_SIG_FORCE 未设  -> 未签名模块可加载
+CONFIG_MODULE_FORCE_LOAD 未设 -> 不能用 -f 强制加载
+
+## struct module 大小（硬性判据）
+.gnu.linkonce.this_module = 0x640  (1600 字节)
+# 一加13 的旧 ko 是 0x600 (1536)，差 64 字节 -> 直接 Exec format error
+
+## 符号 CRC 表 (__versions)
+0x110f4d3a	memset
+0x8a7493b2	memcpy
+0x8a4521ee	kstrtoint
+0x16b5b21d	_printk
+0xd272d446	__stack_chk_fail
+0xb8c8345a	alt_cb_patch_nops
+0xd0f4936b	param_ops_bool
+0xd0f4936b	param_ops_int
+0x797f2b3e	module_layout
+0xcca4d86f	register_kprobe
+0x1d045bd3	unregister_kprobe
+
+## 内核符号（cvchg 钩子目标，t = 模块内局部符号）
+vote                          t  [oplus_chg_v2]
+puc_strategy_get_data         t  [oplus_chg_v2]
+puc2_strategy_register        t  [oplus_chg_v2]
+oplus_ufcs_monitor_work       t  [oplus_chg_v2]
+oplus_pps_monitor_work        t  [oplus_chg_v2]
+oplus_ufcs_gauge_update_work  t  [oplus_chg_v2]
+oplus_pps_charge_allow_check  t  [oplus_chg_v2]
+oplus_chg_adsp_ufcs_pdo_set   t  [oplus_chg_v2]
+
+## 硬件参数（决定电压标定）
+电池串并联    = 1S 单芯
+原厂 FV_MAX   = 4485 mV (SPEC_VOTER)
+votable 节点  = 12 个全部存在且可读写
+
+## 复现命令
+# readelf -SW <任何官方.ko> | grep this_module    -> 应为 0x640
+# python3 解析 __versions 节（64 字节/项：crc@0，name@8）比对 CRC
+# 交叉验证：本机 4 个官方 ko 的 this_module 均为 0x640；
+#           inte.ko 与 oplus_chg_v2.ko 共同 43 个符号 CRC 完全一致，无冲突
+
+## 配套文件
+plz110.config.gz     设备真实内核配置（源自 /proc/config.gz，8152 行）
+Module.symvers.gz    从设备 562 个官方 .ko 的 __versions 节提取的符号 CRC 表（5887 个符号）
+
+## 编译方式（GitHub Actions）
+.github/workflows/build-ko.yml
+  - 克隆 oneplus/sm8850_b_16.0_oneplus_15t 内核树
+  - 用 plz110.config.gz 作为 .config（保证 struct module 布局与设备一致）
+  - 用 Module.symvers.gz 覆盖（保证 CRC 与设备一致）
+  - 编译后自动跑 tools/verify-ko.sh 核验，不通过就 fail
+
+## 核验脚本
+tools/verify-ko.sh <cvchg.ko> [plz110]
+  检查 this_module=0x640 / vermagic / 11 个符号 CRC
+  退出码 0=可用，1=不可用
