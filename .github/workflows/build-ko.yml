@@ -161,7 +161,19 @@ jobs:
           cp ../cvchg-module/src/cvchg.c "$SRC/"
           printf 'obj-m += cvchg.o\n' > "$SRC/Makefile"
 
-          make -j"$(nproc)" ARCH=arm64 LLVM=1 M="$SRC" modules
+          # 用 -C 显式指定 srctree/objtree，部分 kbuild 版本对外置模块要求这样调用
+          set +e
+          make -C "$PWD" -j"$(nproc)" ARCH=arm64 LLVM=1 M="$SRC" V=1 modules
+          RC=$?
+          set -e
+          echo "make 退出码: $RC"
+
+          echo "=== 模块目录状态 ==="
+          ls -la "$SRC" || true
+          echo "--- .modules.order ---"
+          cat "$SRC/.modules.order" 2>/dev/null || echo "(无)"
+          echo "--- 是否生成 .mod.c ---"
+          ls "$SRC"/*.mod.c 2>/dev/null || echo "(无 .mod.c)"
 
           echo "=== 产物 ==="
           ls -la "$SRC"/*.ko
