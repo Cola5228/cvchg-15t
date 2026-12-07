@@ -66,16 +66,16 @@ jobs:
           REPO="${{ github.event.inputs.kernel_repo }}"
           echo "仓库: $REPO"
           echo "分支: $REF"
-          git clone --depth 1 --branch "$REF" "$REPO" kernel
-          cd kernel
+          git clone --depth 1 --branch "$REF" "$REPO" /tmp/kernel
+          cd /tmp/kernel
           echo "HEAD: $(git rev-parse HEAD)"
           echo "--- 源码自带版本 ---"
           head -5 Makefile | grep -E 'VERSION|PATCHLEVEL|SUBLEVEL'
 
       - name: 注入设备 config
         run: |
-          cd kernel
-          zcat ../cvchg-module/abi/plz110.config.gz > .config
+          cd /tmp/kernel
+          zcat "$GITHUB_WORKSPACE/cvchg-module/abi/plz110.config.gz" > .config
 
           # 关掉模块签名保护列表：GKI 树没有 CONFIG_MODULE_SIG_PROTECT_LIST 指向的
           # 目标文件，modpost 会报 No rule to make target 'protected_module_names_list'。
@@ -115,7 +115,7 @@ jobs:
 
       - name: 生成构建骨架
         run: |
-          cd kernel
+          cd /tmp/kernel
           [ -n "${CLANG_DIR:-}" ] && export PATH="$CLANG_DIR:$PATH"
           export ARCH=arm64
           export LLVM=1
@@ -150,7 +150,7 @@ jobs:
           echo "期望          = $DEVICE_UTS_RELEASE"
 
           echo "=== 注入设备符号表 ==="
-          zcat ../cvchg-module/abi/Module.symvers.gz > Module.symvers
+          zcat "$GITHUB_WORKSPACE/cvchg-module/abi/Module.symvers.gz" > Module.symvers
           echo "符号数: $(wc -l < Module.symvers)"
           MISS=0
           for s in memset memcpy kstrtoint _printk __stack_chk_fail \
@@ -167,7 +167,7 @@ jobs:
 
       - name: 编译 cvchg.ko
         run: |
-          cd kernel
+          cd /tmp/kernel
           [ -n "${CLANG_DIR:-}" ] && export PATH="$CLANG_DIR:$PATH"
           export ARCH=arm64
           export LLVM=1
@@ -185,7 +185,7 @@ jobs:
           # 模块目录放在内核树之外（kbuild 官方推荐的 M= 用法）
           SRC=/tmp/cvchg-src
           rm -rf "$SRC" && mkdir -p "$SRC"
-          cp ../cvchg-module/src/cvchg.c "$SRC/"
+          cp "$GITHUB_WORKSPACE/cvchg-module/src/cvchg.c" "$SRC/"
           printf 'obj-m += cvchg.o\n' > "$SRC/Makefile"
 
           # 用 -C 显式指定 srctree/objtree，部分 kbuild 版本对外置模块要求这样调用
@@ -204,14 +204,14 @@ jobs:
 
           echo "=== 产物 ==="
           ls -la "$SRC"/*.ko
-          cp "$SRC/cvchg.ko" ../cvchg-built.ko
-          echo "产物大小: $(stat -c%s ../cvchg-built.ko) bytes"
+          cp "$SRC/cvchg.ko" "$GITHUB_WORKSPACE/cvchg-built.ko"
+          echo "产物大小: $(stat -c%s "$GITHUB_WORKSPACE/cvchg-built.ko") bytes"
 
       - name: ABI 核验
         if: github.event.inputs.skip_verify != 'true'
         run: |
-          chmod +x cvchg-module/tools/verify-ko.sh
-          sh cvchg-module/tools/verify-ko.sh cvchg-built.ko plz110
+          chmod +x "$GITHUB_WORKSPACE/cvchg-module/tools/verify-ko.sh"
+          sh "$GITHUB_WORKSPACE/cvchg-module/tools/verify-ko.sh" "$GITHUB_WORKSPACE/cvchg-built.ko" plz110
 
       - name: 上传产物
         if: always()
@@ -220,6 +220,6 @@ jobs:
           name: cvchg-ko
           path: |
             cvchg-built.ko
-            kernel/include/config/kernel.release
-            kernel/.config
+            /tmp/kernel/include/config/kernel.release
+            /tmp/kernel/.config
           retention-days: 30
