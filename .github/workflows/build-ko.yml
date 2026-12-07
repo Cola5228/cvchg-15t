@@ -40,6 +40,11 @@ on:
 
 env:
   DEVICE_UTS_RELEASE: '6.12.69-android16-6-o-gd49c9d7602d2-4k'
+  # scripts/setlocalversion 的逻辑：
+  #   if CONFIG_LOCALVERSION_AUTO=y -> 附加 -g<hash>
+  #   elif LOCALVERSION 未设置        -> 调 scm_version --short，输出 "+"
+  # 因此必须把 LOCALVERSION 显式设成空串（设置即为真），才能得到纯净版本号。
+  LOCALVERSION: ''
 
 jobs:
   build:
