@@ -12,8 +12,11 @@
   > | `FAILSAFE_RECOVER_MV` | 4200 | **4150** |
   > | `cvchg.ko` vermagic | 6.6.118-4k | **6.12.69-android16-6** |
   >
-  > ⚠️ **内核钩子（`cvchg.ko`）需用 15T 内核树重新编译后才能生效**。仓库内预编译的 `cvchg.ko` 是针对一加 13 的 `6.6.118` 内核，
-  > 在 15T 上 `insmod` 会因 vermagic 不匹配而失败（本机 `CONFIG_MODULE_FORCE_LOAD` 未开启，无法强制加载）。
+  > ✅ **内核钩子 `cvchg.ko` 已针对 15T 重新编译并实机验证通过**（2026-12-08）。
+  > 实测：`insmod` 成功、`struct module=0x640`、11 个符号 CRC 全匹配、
+  > vermagic 与设备逐字一致（`6.12.69-android16-6-o-gd49c9d7602d2-4k`）、
+  > 锚点自动解得 `desc_off=0x378`（C17 预期值）。
+  > 复现方式见 [PUSH-AND-BUILD.md](../../PUSH-AND-BUILD.md) 与 `.github/workflows/build-ko.yml`。
   > **钩子缺失时模块会自动降级**：`full_hook` / `ladder_hook` / `warm_hook` / `pdo_hook` 全部跳过（脚本以 `[ -e 节点 ]` 保护），
   > 用户态恒压闭环、PID 温控、协议接管、过压保护、充电曲线记录**仍然正常工作**，
   > 仅缺少「内核满充票拦截」「阶梯末档抬高」「WARM 温区 44→50℃ 放宽」「UFCS PDO 就绪位自愈」四项增强。
