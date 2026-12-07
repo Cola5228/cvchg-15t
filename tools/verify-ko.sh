@@ -41,8 +41,8 @@ if [ -z "$GOT_RAW" ]; then
 	bad "读不到 .gnu.linkonce.this_module 节"
 else
 	# 纯字符串归一化比较，避免 POSIX sh 不支持 16# 前缀算术
-	GOT_NORM=$(printf '%s' "$GOT_RAW" | tr 'A-F' 'a-f' | sed 's/^0*//')
-	EXPECT_NORM=$(printf '%s' "$EXPECT_SIZE" | tr 'A-F' 'a-f' | sed 's/^0*//')
+	GOT_NORM=$(printf '%s' "$GOT_RAW" | tr 'A-F' 'a-f' | sed 's/^0x//; s/^0*//')
+	EXPECT_NORM=$(printf '%s' "$EXPECT_SIZE" | tr 'A-F' 'a-f' | sed 's/^0x//; s/^0*//')
 	if [ "$GOT_NORM" = "$EXPECT_NORM" ]; then
 		ok "struct module 大小 = 0x$GOT_NORM (1600 字节)"
 	else
