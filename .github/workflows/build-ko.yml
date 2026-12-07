@@ -101,10 +101,21 @@ jobs:
           [ -n "${CLANG_DIR:-}" ] && { export CC="$CLANG_DIR/clang"; export LD="$CLANG_DIR/ld.lld"; }
 
           echo "=== olddefconfig ==="
-          make -j"$(nproc)" ARCH=arm64 LLVM=1 olddefconfig 2>&1 | tail -15
+          make -j"$(nproc)" ARCH=arm64 LLVM=1 olddefconfig
 
-          echo "=== modules_prepare ==="
-          make -j"$(nproc)" ARCH=arm64 LLVM=1 modules_prepare 2>&1 | tail -20
+          echo "=== prepare（生成 asm-offsets 等）==="
+          make -j"$(nproc)" ARCH=arm64 LLVM=1 prepare
+
+          echo "=== 确保 asm-offsets.h 存在 ==="
+          if [ ! -f include/generated/asm-offsets.h ]; then
+            echo "缺失，显式生成"
+            make ARCH=arm64 LLVM=1 arch/arm64/kernel/asm-offsets.s
+            make ARCH=arm64 LLVM=1 include/generated/asm-offsets.h
+          fi
+          ls -la include/generated/asm-offsets.h
+
+          echo "=== scripts（modpost 等）==="
+          make -j"$(nproc)" ARCH=arm64 LLVM=1 scripts
 
           echo "=== 强制写回设备 vermagic ==="
           echo "$DEVICE_UTS_RELEASE" > include/config/kernel.release
@@ -138,7 +149,7 @@ jobs:
           cp ../cvchg-module/src/cvchg.c external/cvchg/
           printf 'obj-m += cvchg.o\n' > external/cvchg/Makefile
 
-          make -j"$(nproc)" ARCH=arm64 LLVM=1 M="$PWD/external/cvchg" modules 2>&1 | tail -40
+          make -j"$(nproc)" ARCH=arm64 LLVM=1 M="$PWD/external/cvchg" modules
 
           ls -la external/cvchg/*.ko
           cp external/cvchg/cvchg.ko ../cvchg-built.ko
