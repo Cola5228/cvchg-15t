@@ -127,6 +127,13 @@ jobs:
           echo "=== scripts（modpost 等）==="
           make -j"$(nproc)" ARCH=arm64 LLVM=1 scripts
 
+          # scripts/module.lds 由 modules_prepare 生成，而 modfinal 的
+          # %.ko 规则强制依赖它。缺失时 make 会报
+          # "No rule to make target 'cvchg.ko'"（不提示到底缺什么）。
+          echo "=== 生成 scripts/module.lds ==="
+          make -j"$(nproc)" ARCH=arm64 LLVM=1 scripts/module.lds
+          ls -la scripts/module.lds
+
           echo "=== 强制写回设备 vermagic ==="
           echo "$DEVICE_UTS_RELEASE" > include/config/kernel.release
           echo "kernel.release = $(cat include/config/kernel.release)"
