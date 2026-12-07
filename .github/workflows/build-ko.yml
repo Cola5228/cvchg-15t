@@ -76,6 +76,15 @@ jobs:
         run: |
           cd kernel
           zcat ../cvchg-module/abi/plz110.config.gz > .config
+
+          # 关掉模块签名保护列表：GKI 树没有 CONFIG_MODULE_SIG_PROTECT_LIST 指向的
+          # 目标文件，modpost 会报 No rule to make target 'protected_module_names_list'。
+          # 该选项不影响 struct module 布局（sig_ok 字段在 Android 上无条件编译），
+          # 也不影响未签名模块加载（CONFIG_MODULE_SIG_FORCE 未设置）。
+          sed -i 's/^CONFIG_MODULE_SIG_PROTECT=.*/# CONFIG_MODULE_SIG_PROTECT is not set/' .config
+          sed -i '/^CONFIG_MODULE_SIG_PROTECT_LIST=/d' .config
+          sed -i 's/^CONFIG_MODULE_SIG_ALL=.*/# CONFIG_MODULE_SIG_ALL is not set/' .config
+
           echo "--- struct module 相关 CONFIG ---"
           for k in STACKTRACE_BUILD_ID ARCH_USES_CFI_TRAPS KALLSYMS SMP \
                    DEBUG_INFO_BTF_MODULES MODVERSIONS LOCALVERSION LOCALVERSION_AUTO; do
