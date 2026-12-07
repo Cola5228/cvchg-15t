@@ -173,11 +173,14 @@ jobs:
           export LLVM=1
           [ -n "${CLANG_DIR:-}" ] && { export CC="$CLANG_DIR/clang"; export LD="$CLANG_DIR/ld.lld"; }
 
-          # setlocalversion 在树有未提交改动时会追加 "+"，把 vermagic 变成
-          # "...-4k+ SMP ..."，而设备是 "...-4k SMP ..."。这里先提交使树干净。
-          git add -A
-          git -c user.email=ci@local -c user.name=ci commit -q -m "ci: apply device config" || true
-          echo "git status: $(git status --porcelain | wc -l) 项未提交"
+          # scripts/setlocalversion 只要能在源码树里看到 .git 且工作区不干净，
+          # 就会给版本号追加 "+"，使 vermagic 变成
+          #   6.12.69-android16-6-o-gd49c9d7602d2-4k+ SMP ...
+          # 而设备是 ...-4k SMP ...，内核会因 vermagic 不符拒载。
+          # 移走 .git 后 git 命令全部失败，setlocalversion 输出空，版本号即精确。
+          echo "=== 移走 .git 以消除 setlocalversion 的 '+' ==="
+          if [ -d .git ]; then mv .git .git.ci-bak; fi
+          ls -d .git 2>/dev/null || echo "  .git 已移走"
 
           # 模块目录放在内核树之外（kbuild 官方推荐的 M= 用法）
           SRC=/tmp/cvchg-src
