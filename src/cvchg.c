@@ -1602,9 +1602,6 @@ static bool pdo_scan_adsp_ufcs_pdo_set(unsigned long fn)
 		}
 	}
 
-	if (strb_cnt != 1 || err_cnt != 1 || ready_rn < 19 || ready_rn > 28 || err_off <= 0)
-		return false;
-
 	for (i = 4; i < n_insns; i++) {
 		u32 w = cv_rd32(fn + (unsigned long)i * 4);
 		u32 w_cbz, w_ldr, w_rcbnz, w_rldrb;
@@ -1650,8 +1647,27 @@ static bool pdo_scan_adsp_ufcs_pdo_set(unsigned long fn)
 		loop_cnt++;
 	}
 
-	if (loop_cnt != 1)
+	/* 两者都需要：ready 字段 + 错误返回点，缺一不可 */
+	if (strb_cnt != 1 || err_cnt != 1 || ready_rn < 19 || ready_rn > 28 || err_off <= 0)
 		return false;
+
+	/* online 循环指纹是"可选安全阀"：某些 OTA（实测 PLZ110/C17，
+	 * oplus_chg_adsp_ufcs_pdo_set 里没有 mov w0,#20 的 msleep 轮询结构）
+	 * 找不到该循环。此时降级为"无 online 校验"模式：
+	 *   - kprobe 只挂在 ufcs_pdo_set 的超时返回点，该路径仅在 UFCS 交互中可达；
+	 *   - 恢复动作只是把 ufcs_power_ready 从 0 置 1（解除 ADSP 回包竞态死锁）；
+	 *   - 仍保留 ready_val==0 与 exit_flag==0 双重前置校验，不会干扰正常流程。
+	 * 找不到 online 字段时 g_pdo_online_rn 置 -1，pdo_err_pre 据此跳过该校验。 */
+	if (loop_cnt > 1) {
+		pr_warn("cvchg: pdo 找到 %d 个候选循环（应为 0 或 1），拒绝注册\n",
+			loop_cnt);
+		return false;
+	}
+	if (loop_cnt == 0) {
+		online_rn = -1;
+		online_off = -1;
+		pr_info("cvchg: pdo 未找到 online 循环指纹，降级为无 online 校验模式\n");
+	}
 
 	g_pdo_err_off    = err_off;
 	g_pdo_ready_rn   = ready_rn;
@@ -1675,25 +1691,36 @@ static int pdo_err_pre(struct kprobe *kp, struct pt_regs *regs)
 
 	atomic_inc(&pdo_hits);
 
-	ready_base  = (unsigned long)regs->regs[g_pdo_ready_rn];
-	online_base = (unsigned long)regs->regs[g_pdo_online_rn];
-	if (!kaddr_valid(ready_base) || !kaddr_valid(online_base) || (online_base & 3)) {
+	ready_base = (unsigned long)regs->regs[g_pdo_ready_rn];
+	if (!kaddr_valid(ready_base)) {
+		atomic_inc(&pdo_skipped);
+		return 0;
+	}
+	ready_addr = ready_base + (unsigned long)g_pdo_ready_imm;
+	if (!kaddr_valid(ready_addr)) {
 		atomic_inc(&pdo_skipped);
 		return 0;
 	}
 
-	ready_addr  = ready_base + (unsigned long)g_pdo_ready_imm;
-	online_addr = online_base + (unsigned long)g_pdo_online_off;
-	if (!kaddr_valid(ready_addr) || !kaddr_valid(online_addr) || (online_addr & 3)) {
-		atomic_inc(&pdo_skipped);
-		return 0;
-	}
-
-	/* 仅在 USB 在线时恢复，绝不干扰拔线退出路径 */
-	online_val = puc_rd_u32((const void *)online_addr);
-	if (online_val == 0) {
-		atomic_inc(&pdo_skipped);
-		return 0;
+	/* online 校验为可选安全阀；g_pdo_online_rn < 0 表示该 OTA 无此字段，
+	 * 此时跳过（依赖 ready_val==0 + exit_flag==0 双重前置校验兜底）。*/
+	if (g_pdo_online_rn >= 0) {
+		online_base = (unsigned long)regs->regs[g_pdo_online_rn];
+		if (!kaddr_valid(online_base) || (online_base & 3)) {
+			atomic_inc(&pdo_skipped);
+			return 0;
+		}
+		online_addr = online_base + (unsigned long)g_pdo_online_off;
+		if (!kaddr_valid(online_addr) || (online_addr & 3)) {
+			atomic_inc(&pdo_skipped);
+			return 0;
+		}
+		/* 仅在 USB 在线时恢复，绝不干扰拔线退出路径 */
+		online_val = puc_rd_u32((const void *)online_addr);
+		if (online_val == 0) {
+			atomic_inc(&pdo_skipped);
+			return 0;
+		}
 	}
 
 	/* 仅在 ufcs_power_ready 确为 0 时恢复（排除 battery_chg_write 失败路径，此时 ready==1）*/
@@ -1733,7 +1760,8 @@ static int pdo_stat_get(char *buf, const struct kernel_param *kp)
 {
 	int n = 0;
 
-	/* 格式：ok err_off ready_rn ready_imm online_off has_exit hits recovered skipped */
+	/* 格式：ok err_off ready_rn ready_imm online_off has_exit hits recovered skipped
+	 * online_off 为 -1 表示该 OTA 无 online 循环指纹，已降级为无 online 校验模式。*/
 	n += int_str(buf + n, pdo_kp_ok ? 1 : 0);
 	buf[n++] = ' ';
 	n += int_str(buf + n, g_pdo_err_off);
@@ -1780,11 +1808,17 @@ static void __init pdo_init_hook(void)
 			return;
 		}
 		pdo_kp_ok = true;
-		pr_info("cvchg: pdo kprobe @ %px (+%#x, ready=x%d+%#x online=x%d+%#x exit=%d)\n",
-			pdo_err_kp.addr, g_pdo_err_off,
-			g_pdo_ready_rn, g_pdo_ready_imm,
-			g_pdo_online_rn, g_pdo_online_off,
-			g_pdo_has_exit ? g_pdo_exit_imm : -1);
+		if (g_pdo_online_rn >= 0)
+			pr_info("cvchg: pdo kprobe @ %px (+%#x, ready=x%d+%#x online=x%d+%#x exit=%d)\n",
+				pdo_err_kp.addr, g_pdo_err_off,
+				g_pdo_ready_rn, g_pdo_ready_imm,
+				g_pdo_online_rn, g_pdo_online_off,
+				g_pdo_has_exit ? g_pdo_exit_imm : -1);
+		else
+			pr_info("cvchg: pdo kprobe @ %px (+%#x, ready=x%d+%#x online=NONE exit=%d)\n",
+				pdo_err_kp.addr, g_pdo_err_off,
+				g_pdo_ready_rn, g_pdo_ready_imm,
+				g_pdo_has_exit ? g_pdo_exit_imm : -1);
 	} else {
 		pr_warn("cvchg: register_kprobe(pdo) -> %d\n", ret);
 	}
