@@ -357,6 +357,13 @@ MODULE_PARM_DESC(ladder_force, "1 = ignore poison and patch anyway (debug only)"
 #define PUC_ROW_SZ      0x14
 #define PUC_ROW_VBAT    0x04
 
+/* PLZ110 / ColorOS C17（oplus_chg_v2.ko 2026-11-03 构建）实测文件偏移：
+ *   puc2_strategy_register   @ 0x1e800c （唯一符号，可作为基址锚点）
+ *   puc_strategy_get_data    @ 0x1e7150 （vtable 实际使用的第二份副本）
+ * 二者之差在 .text 内固定；模块基址 = kaddr(puc2_strategy_register) - PUC_ANCHOR_OFF。*/
+#define PUC_ANCHOR_OFF  0x1e800cUL
+#define PUC_GETDATA_OFF 0x1e7150UL
+
 /* 前置声明：入口序言校验 */
 static bool puc_entry_ok(u32 insn);
 
@@ -403,47 +410,6 @@ static unsigned long cv_adrp_add(unsigned long pc, u32 adrp, u32 add)
  * (adrp x0, #0 ; add x0, x0, #0)，指向 .data 里一个全 0 的占位描述符，真正填表发生在
  * 初始化期。因此必须把候选交给调用方做内容校验（desc+0x38 必须是合法 .text 指针），
  * 不能直接采信第一个候选。*/
-#define CV_MAX_DESC_CANDS 8
-static int cv_anchor_desc_cands(unsigned long fn, unsigned long *out, int max)
-{
-	u32 w[8];
-	int i, n = 0;
-
-	for (i = 0; i < 8; i++)
-		w[i] = cv_rd32(fn + i * 4);
-	for (i = 0; i + 1 < 8; i++) {
-		unsigned long a;
-
-		if ((w[i] & 0x9F000000u) != 0x90000000u)		/* adrp */
-			continue;
-		if ((w[i + 1] & 0xFFC00000u) != 0x91000000u)	/* add Xd, Xn, #imm12, lsl #0 (sh=0) */
-			continue;
-		if ((w[i] & 0x1Fu) != (w[i + 1] & 0x1Fu))		/* Rd 相同 */
-			continue;
-		if ((w[i] & 0x1Fu) != ((w[i + 1] >> 5) & 0x1Fu))/* Rn == Rd */
-			continue;
-		a = cv_adrp_add(fn + i * 4, w[i], w[i + 1]);
-		if (!kaddr_valid(a) || (a & 7))
-			continue;
-		if (n < max)
-			out[n] = a;
-		n++;
-	}
-	return n > max ? max : n;
-}
-
-/* 描述符内容可用性：+0x38 必须是可执行段内的字对齐指针。
- * 仅做地址合法性判断，真正的入口指纹校验由调用方 puc_entry_ok 完成。*/
-static bool cv_desc_usable(unsigned long desc)
-{
-	unsigned long gd;
-
-	if (!kaddr_valid(desc) || (desc & 7))
-		return false;
-	gd = puc_rd_u64((const void *)(desc + 0x38));
-	return kaddr_valid(gd) && !(gd & 3);
-}
-
 /* 在 get_data 入口 64 条指令内找来自 puc（x0 或其 mov xM,x0 别名）的
  * ldr Xt,[base,#o1] 与随后同基址家族 ldr Wt,[base,#o1+8]（验证 curve_desc + cur_level 布局）。
  * 跨 C15~C17 7 个实机 OTA 镜像已验证：w[i] 均以 x0 为基址，w[j] 以 x0 或 x20(mov x20,x0) 为基址。 */
@@ -523,10 +489,18 @@ static bool cv_has_stride(unsigned long fn)
 static int cv_resolve_puc(void)
 {
 	struct kprobe anchor = { .symbol_name = "puc2_strategy_register" };
-	unsigned long an, desc, gd;
-	unsigned long cands[CV_MAX_DESC_CANDS];
-	int ncand, i, doff = 0;
+	unsigned long an, base, gd;
+	int doff = 0;
 
+	/* 方案 B（PLZ110/C17 实测）：puc2_strategy_register 的 adrp+add 编码为零值，
+	 * 不指向任何描述符（.data 里的 desc 全 0，初始化期才填），因此"锚点 -> desc -> vtable"
+	 * 这条路在 C17 上不可用。改为：
+	 *   1) 用 puc2_strategy_register 这一唯一符号取到模块内一个已知锚点；
+	 *   2) 减去其在 oplus_chg_v2.ko 中的文件偏移，得到模块加载基址；
+	 *   3) 基址 + PUC_GETDATA_OFF 得到 vtable 实际使用的 get_data（第二份 LOCAL 副本）；
+	 *   4) 仍然用 puc_entry_ok + cv_fingerprint + cv_has_stride 三重指纹验证，
+	 *      指纹不符则 fail-closed，绝不盲写。
+	 * 文件偏移对同一 OTA 的 oplus_chg_v2.ko 是确定的；OTA 升级后指纹会拒绝，届时更新偏移。 */
 	if (register_kprobe(&anchor)) {
 		pr_err("cvchg: anchor puc2_strategy_register 不可解析\n");
 		return -ENOENT;
@@ -538,44 +512,36 @@ static int cv_resolve_puc(void)
 		pr_err("cvchg: anchor 地址非法 %#lx\n", an);
 		return -EINVAL;
 	}
-	ncand = cv_anchor_desc_cands(an, cands, CV_MAX_DESC_CANDS);
-	if (ncand <= 0) {
-		pr_err("cvchg: anchor desc 解码失败（无 adrp+add 候选）\n");
+	base = an - (unsigned long)PUC_ANCHOR_OFF;
+	if ((base & 0xFFF) != 0) {
+		pr_err("cvchg: 模块基址非页对齐 %#lx（anchor=%#lx），偏移可能已变\n",
+			base, an);
 		return -EINVAL;
 	}
-	/* 逐个候选校验：占位描述符（全 0）会被 cv_desc_usable 直接排除 */
-	for (i = 0; i < ncand; i++) {
-		desc = cands[i];
-		if (!cv_desc_usable(desc)) {
-			pr_info("cvchg: anchor cand[%d] desc=%#lx 无效（占位符），跳过\n",
-				i, desc);
-			continue;
-		}
-		gd = puc_rd_u64((const void *)(desc + 0x38));
-		if (!puc_entry_ok(cv_rd32(gd))) {
-			pr_info("cvchg: anchor cand[%d] desc=%#lx get_data=%#lx 入口指纹不符，跳过\n",
-				i, desc, gd);
-			continue;
-		}
-		if (!cv_fingerprint(gd, &doff)) {
-			pr_info("cvchg: anchor cand[%d] get_data=%#lx 结构偏移指纹未匹配，跳过\n",
-				i, gd);
-			continue;
-		}
-		if (!cv_has_stride(gd)) {
-			pr_info("cvchg: anchor cand[%d] get_data=%#lx 行步长指纹未匹配，跳过\n",
-				i, gd);
-			continue;
-		}
-		g_puc_addr = gd;
-		g_desc_off = doff;
-		g_ladder_src = 1;
-		pr_info("cvchg: anchor ok cand[%d/%d] desc=%#lx get_data=%#lx desc_off=%#x\n",
-			i, ncand, desc, gd, g_desc_off);
-		return 0;
+	gd = base + (unsigned long)PUC_GETDATA_OFF;
+	if (!kaddr_valid(gd) || (gd & 3)) {
+		pr_err("cvchg: get_data 地址非法 %#lx\n", gd);
+		return -EINVAL;
 	}
-	pr_err("cvchg: anchor 全部 %d 个候选均不可用（占位描述符或指纹不符）\n", ncand);
-	return -EINVAL;
+	if (!puc_entry_ok(cv_rd32(gd))) {
+		pr_err("cvchg: get_data 入口指纹不符 %#lx (opcode=%#x)\n",
+			gd, cv_rd32(gd));
+		return -EINVAL;
+	}
+	if (!cv_fingerprint(gd, &doff)) {
+		pr_err("cvchg: get_data=%#lx 结构偏移指纹未匹配\n", gd);
+		return -EINVAL;
+	}
+	if (!cv_has_stride(gd)) {
+		pr_err("cvchg: get_data=%#lx 行步长指纹未匹配\n", gd);
+		return -EINVAL;
+	}
+	g_puc_addr = gd;
+	g_desc_off = doff;
+	g_ladder_src = 3;
+	pr_info("cvchg: offset-mode ok base=%#lx get_data=%#lx desc_off=%#x\n",
+		base, gd, g_desc_off);
+	return 0;
 }
 
 static atomic_t puc_calls = ATOMIC_INIT(0);
