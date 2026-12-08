@@ -392,19 +392,6 @@ static u32 cv_rd32(unsigned long a)
 	return v;
 }
 
-/* adrp Xd, imm ; add Xd, Xd, #imm12 (sh=0) -> 绝对地址 */
-static unsigned long cv_adrp_add(unsigned long pc, u32 adrp, u32 add)
-{
-	long immhi = (long)((adrp >> 5) & 0x7FFFFu);
-	long immlo = (long)((adrp >> 29) & 0x3u);
-	long imm = (immhi << 2) | immlo;
-
-	if (imm & (1L << 20))
-		imm -= (1L << 21);
-	imm <<= 12;
-	return (pc & ~0xFFFUL) + (unsigned long)imm + (unsigned long)((add >> 10) & 0xFFFu);
-}
-
 /* 收集锚点函数内全部 adrp+add 候选描述符地址（不假设"唯一"）：
  * C17/PLZ110 实测 puc2_strategy_register 只有一条 adrp+add，但其编码为零值
  * (adrp x0, #0 ; add x0, x0, #0)，指向 .data 里一个全 0 的占位描述符，真正填表发生在
