@@ -141,8 +141,8 @@ with open(sys.argv[1], 'rb') as f:
         sys.exit(1)
     tm_size = tm_sec['sh_size']
     print('   this_module_size=%#x (%06x)' % (tm_size, tm_size))
-    if tm_size != 0x600:
-        sys.stderr.write('错误: this_module 大小为 %#x（基线 0x600），可能 insmod 失败\n' % tm_size)
+    if tm_size != 0x640:
+        sys.stderr.write('错误: this_module 大小为 %#x（一加 15T 基线 0x640），可能 insmod 失败\n' % tm_size)
         sys.exit(1)
 PY
 }
@@ -253,7 +253,8 @@ fi
 
 if [ "$DO_PACK" = "1" ]; then
     [ -d "$MODPKG" ] || { echo "找不到模块目录: $MODPKG" >&2; exit 2; }
-    [ -x /usr/bin/zip ] || { echo "找不到 /usr/bin/zip" >&2; exit 2; }
+    [ -x /usr/bin/zip ] && ZIP_BIN=/usr/bin/zip || ZIP_BIN="$(command -v zip 2>/dev/null || true)"
+    [ -n "$ZIP_BIN" ] || echo "[WARN] 未找到 zip 命令，改用 python zipfile 打包" >&2
     [ -f "$HERE/cvchg.sh" ] || { echo "门禁缺失: src/cvchg.sh 不存在，拒绝打包" >&2; exit 1; }
     [ -f "$MODPKG/bin/cvchg.sh" ] || { echo "门禁缺失: 产物/cvchg/bin/cvchg.sh 不存在，拒绝打包" >&2; exit 1; }
     cmp -s "$HERE/cvchg.sh" "$MODPKG/bin/cvchg.sh" || {
@@ -287,7 +288,8 @@ if [ "$DO_PACK" = "1" ]; then
         "$MODPKG/uninstall.sh" \
         "$MODPKG/customize.sh" \
         "$MODPKG/bin/cvchg.sh" \
-        "$MODPKG/bin/webui.sh"; do
+        "$MODPKG/bin/webui.sh" \
+        "$MODPKG/bin/thermal_guard.sh"; do
         [ -f "$shf" ] || { echo "门禁缺失: $shf 不存在，拒绝打包" >&2; exit 1; }
         "$SH_CHECK" -n "$shf"
     done
@@ -301,7 +303,29 @@ if [ "$DO_PACK" = "1" ]; then
     echo "== 打包模块 $ZIP_NAME =="
     cd "$MODPKG"
     rm -f "$OUT/$ZIP_NAME"
-    /usr/bin/zip -r "$OUT/$ZIP_NAME" . -x 'logs' 'logs/*' '*.bak' '*.swp' >/dev/null
+    if [ -n "$ZIP_BIN" ]; then
+        "$ZIP_BIN" -r "$OUT/$ZIP_NAME" . -x 'logs' 'logs/*' '*.bak' '*.swp' >/dev/null
+    else
+        "$PYTHON_ELF" - "$OUT/$ZIP_NAME" "$MODPKG" <<'PYZIP'
+import os, sys, time, zipfile
+out, root = sys.argv[1], sys.argv[2]
+skip_dirs = {'logs'}
+with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+    for base, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in skip_dirs]
+        for fn in files:
+            if fn.endswith(('.bak', '.swp')):
+                continue
+            full = os.path.join(base, fn)
+            rel = os.path.relpath(full, root).replace(os.sep, '/')
+            st = os.stat(full)
+            zi = zipfile.ZipInfo(rel, time.localtime(st.st_mtime)[:6])
+            zi.external_attr = (st.st_mode & 0xFFFF) << 16
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            with open(full, 'rb') as fh:
+                z.writestr(zi, fh.read())
+PYZIP
+    fi
     echo "   $OUT/$ZIP_NAME  ($(stat -c%s "$OUT/$ZIP_NAME") B)"
     md5sum "$OUT/$ZIP_NAME"
 fi

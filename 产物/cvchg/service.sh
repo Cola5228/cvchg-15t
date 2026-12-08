@@ -331,6 +331,11 @@ while true; do
     else
         echo "[$(log_ts)] pre-start high-temp hold -> keep stock (forces released)" >> "$LOG"
     fi
+    # 多传感器预判温控护栏（后台守护，只压 PPS/UFCS 电流，不改变接管逻辑）
+    # 护栏自身有 mkdir 原子锁，这里直接拉起即可，重复调用会被锁挡掉（不再依赖不可靠的 pgrep -f）
+    if [ -x "$MODDIR/bin/thermal_guard.sh" ]; then
+        nohup sh "$MODDIR/bin/thermal_guard.sh" >/dev/null 2>&1 &
+    fi
     echo "[$(log_ts)] charger online -> start cvchg" >> "$LOG"
     sh "$MODDIR/bin/cvchg.sh" >> "$LOG" 2>&1
     rc=$?

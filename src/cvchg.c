@@ -398,14 +398,22 @@ static unsigned long cv_adrp_add(unsigned long pc, u32 adrp, u32 add)
 	return (pc & ~0xFFFUL) + (unsigned long)imm + (unsigned long)((add >> 10) & 0xFFFu);
 }
 
-static unsigned long cv_anchor_desc(unsigned long fn)
+/* 收集锚点函数内全部 adrp+add 候选描述符地址（不假设"唯一"）：
+ * C17/PLZ110 实测 puc2_strategy_register 只有一条 adrp+add，但其编码为零值
+ * (adrp x0, #0 ; add x0, x0, #0)，指向 .data 里一个全 0 的占位描述符，真正填表发生在
+ * 初始化期。因此必须把候选交给调用方做内容校验（desc+0x38 必须是合法 .text 指针），
+ * 不能直接采信第一个候选。*/
+#define CV_MAX_DESC_CANDS 8
+static int cv_anchor_desc_cands(unsigned long fn, unsigned long *out, int max)
 {
 	u32 w[8];
-	int i;
+	int i, n = 0;
 
 	for (i = 0; i < 8; i++)
 		w[i] = cv_rd32(fn + i * 4);
 	for (i = 0; i + 1 < 8; i++) {
+		unsigned long a;
+
 		if ((w[i] & 0x9F000000u) != 0x90000000u)		/* adrp */
 			continue;
 		if ((w[i + 1] & 0xFFC00000u) != 0x91000000u)	/* add Xd, Xn, #imm12, lsl #0 (sh=0) */
@@ -414,9 +422,26 @@ static unsigned long cv_anchor_desc(unsigned long fn)
 			continue;
 		if ((w[i] & 0x1Fu) != ((w[i + 1] >> 5) & 0x1Fu))/* Rn == Rd */
 			continue;
-		return cv_adrp_add(fn + i * 4, w[i], w[i + 1]);
+		a = cv_adrp_add(fn + i * 4, w[i], w[i + 1]);
+		if (!kaddr_valid(a) || (a & 7))
+			continue;
+		if (n < max)
+			out[n] = a;
+		n++;
 	}
-	return 0;
+	return n > max ? max : n;
+}
+
+/* 描述符内容可用性：+0x38 必须是可执行段内的字对齐指针。
+ * 仅做地址合法性判断，真正的入口指纹校验由调用方 puc_entry_ok 完成。*/
+static bool cv_desc_usable(unsigned long desc)
+{
+	unsigned long gd;
+
+	if (!kaddr_valid(desc) || (desc & 7))
+		return false;
+	gd = puc_rd_u64((const void *)(desc + 0x38));
+	return kaddr_valid(gd) && !(gd & 3);
 }
 
 /* 在 get_data 入口 64 条指令内找来自 puc（x0 或其 mov xM,x0 别名）的
@@ -499,7 +524,8 @@ static int cv_resolve_puc(void)
 {
 	struct kprobe anchor = { .symbol_name = "puc2_strategy_register" };
 	unsigned long an, desc, gd;
-	int doff = 0;
+	unsigned long cands[CV_MAX_DESC_CANDS];
+	int ncand, i, doff = 0;
 
 	if (register_kprobe(&anchor)) {
 		pr_err("cvchg: anchor puc2_strategy_register 不可解析\n");
@@ -512,34 +538,44 @@ static int cv_resolve_puc(void)
 		pr_err("cvchg: anchor 地址非法 %#lx\n", an);
 		return -EINVAL;
 	}
-	desc = cv_anchor_desc(an);
-	if (!kaddr_valid(desc) || (desc & 7)) {
-		pr_err("cvchg: anchor desc 解码失败 %#lx\n", desc);
+	ncand = cv_anchor_desc_cands(an, cands, CV_MAX_DESC_CANDS);
+	if (ncand <= 0) {
+		pr_err("cvchg: anchor desc 解码失败（无 adrp+add 候选）\n");
 		return -EINVAL;
 	}
-	gd = puc_rd_u64((const void *)(desc + 0x38));
-	if (!kaddr_valid(gd) || (gd & 3)) {
-		pr_err("cvchg: anchor get_data 指针非法 %#lx\n", gd);
-		return -EINVAL;
+	/* 逐个候选校验：占位描述符（全 0）会被 cv_desc_usable 直接排除 */
+	for (i = 0; i < ncand; i++) {
+		desc = cands[i];
+		if (!cv_desc_usable(desc)) {
+			pr_info("cvchg: anchor cand[%d] desc=%#lx 无效（占位符），跳过\n",
+				i, desc);
+			continue;
+		}
+		gd = puc_rd_u64((const void *)(desc + 0x38));
+		if (!puc_entry_ok(cv_rd32(gd))) {
+			pr_info("cvchg: anchor cand[%d] desc=%#lx get_data=%#lx 入口指纹不符，跳过\n",
+				i, desc, gd);
+			continue;
+		}
+		if (!cv_fingerprint(gd, &doff)) {
+			pr_info("cvchg: anchor cand[%d] get_data=%#lx 结构偏移指纹未匹配，跳过\n",
+				i, gd);
+			continue;
+		}
+		if (!cv_has_stride(gd)) {
+			pr_info("cvchg: anchor cand[%d] get_data=%#lx 行步长指纹未匹配，跳过\n",
+				i, gd);
+			continue;
+		}
+		g_puc_addr = gd;
+		g_desc_off = doff;
+		g_ladder_src = 1;
+		pr_info("cvchg: anchor ok cand[%d/%d] desc=%#lx get_data=%#lx desc_off=%#x\n",
+			i, ncand, desc, gd, g_desc_off);
+		return 0;
 	}
-	if (!puc_entry_ok(cv_rd32(gd))) {
-		pr_err("cvchg: anchor get_data 入口指纹不符 %#lx\n", gd);
-		return -EINVAL;
-	}
-	if (!cv_fingerprint(gd, &doff)) {
-		pr_err("cvchg: 结构偏移指纹未匹配\n");
-		return -EINVAL;
-	}
-	if (!cv_has_stride(gd)) {
-		pr_err("cvchg: 行步长指纹未匹配\n");
-		return -EINVAL;
-	}
-	g_puc_addr = gd;
-	g_desc_off = doff;
-	g_ladder_src = 1;
-	pr_info("cvchg: anchor ok get_data=%px desc_off=%#x\n",
-		(void *)gd, g_desc_off);
-	return 0;
+	pr_err("cvchg: anchor 全部 %d 个候选均不可用（占位描述符或指纹不符）\n", ncand);
+	return -EINVAL;
 }
 
 static atomic_t puc_calls = ATOMIC_INIT(0);

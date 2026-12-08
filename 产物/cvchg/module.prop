@@ -5,3 +5,4 @@ versionCode=91
 author=枫落1911
 description=一加15T(PLZ110)适配：UFCS、PPS自适应功率恒压充电加速，智能温控，充电协议控制，充电曲线记录
 updateJson=
+hasWebUi=true
