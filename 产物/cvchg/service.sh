@@ -331,11 +331,13 @@ while true; do
     else
         echo "[$(log_ts)] pre-start high-temp hold -> keep stock (forces released)" >> "$LOG"
     fi
-    # 多传感器预判温控护栏（后台守护，只压 PPS/UFCS 电流，不改变接管逻辑）
-    # 护栏自身有 mkdir 原子锁，这里直接拉起即可，重复调用会被锁挡掉（不再依赖不可靠的 pgrep -f）
-    if [ -x "$MODDIR/bin/thermal_guard.sh" ]; then
-        nohup sh "$MODDIR/bin/thermal_guard.sh" >/dev/null 2>&1 &
-    fi
+    # [DISABLED] thermal_guard.sh 与主控 cvchg.sh 同阈值(45.0C)双写同一 force_val 节点：
+    # 实机日志证实其并发写触发主控 WRITE_FAIL 退出，且 GUARD_OFF/GUARD_RESET 不回写恢复，
+    # 导致温度回落后电流锁死 2000mA。闭环温控交由 cvchg.sh 单一执行；如需更保守请调
+    # THERMAL_TARGET / ENGAGE_MAX_TEMP。保留文件仅为历史参考，不再拉起。
+    # if [ -x "$MODDIR/bin/thermal_guard.sh" ]; then
+    #     nohup sh "$MODDIR/bin/thermal_guard.sh" >/dev/null 2>&1 &
+    # fi
     echo "[$(log_ts)] charger online -> start cvchg" >> "$LOG"
     sh "$MODDIR/bin/cvchg.sh" >> "$LOG" 2>&1
     rc=$?

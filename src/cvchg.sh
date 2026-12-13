@@ -140,13 +140,14 @@ ladder_dead=0
 ladder_fail_logged=0
 ladder_health_ms=0
 force_check_ms=0
-LADDER_MV=4570
-eff_setpoint=4560
-eff_warn=4500
-eff_stop=4530
-eff_volt_max=4565
-eff_hard_red=4570
-eff_vbat_cv_only=4560
+# 15T(PLZ110) 单芯 1S 标定初值；实际生效值每拍由 compute_eff_thresholds() 重算覆盖
+LADDER_MV=4495
+eff_setpoint=4490
+eff_warn=4430
+eff_stop=4460
+eff_volt_max=4495
+eff_hard_red=4495
+eff_vbat_cv_only=4490
 g_vbat_mv=0
 g_ibat_ma=0
 g_discharging=0
@@ -1535,7 +1536,7 @@ while true; do
             continue
         fi
     fi
-    # 实时电芯安全红线 FAILSAFE(4575mV)：即使处于重协商窗也立即响应
+    # 实时电芯安全红线 FAILSAFE(15T=4500mV)：即使处于重协商窗也立即响应
     # PPS 内核仅在 now_curr==target_curr 时才执行 -100mV VBUS 快降（每 500ms 步进 <=500mA），
     # 故 PPS 按首拍/新鲜帧相对实测电流逐级降 600mA（1s 内追平并解锁快降），UFCS 直降 DERATE_FLOOR_MA；
     # 计数要求跨有效新采样（或超时保底）而非 0.2s 盲读同帧 3 次；极端过压(>=min(FAILSAFE+25, 4610))零延迟瞬锁。

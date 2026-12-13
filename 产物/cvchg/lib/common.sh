@@ -1025,7 +1025,7 @@ UFCS_ENABLE=1
 VOOC_ENABLE=1
 PPS_ENABLE=1
 SOC_CV_ONLY=85
-VBAT_CV_ONLY=4560
+VBAT_CV_ONLY=4490
 FAILSAFE_HOLD_TICKS=3
 
 # ---- 智能温控（闭环）：将充电中的电池温度稳定在 THERMAL_TARGET ----
@@ -1053,22 +1053,22 @@ FAILSAFE_HOLD_TICKS=3
 # PPS_CAP_MAX=5000
 # MAX_REENGAGE=3
 
-# ---- 恒压目标与过压保护（单芯 mV；2S 电池整包功率 = 2 * 单芯）----
-# SETPOINT=4560
-# PPS_SETPOINT=4550      # 三方 PPS 目标（开启 LADDER_HOOK_ENABLE=1 时可达 4560，默认 4550 留足过压裕量；关闭时须 <=4490）
-# VOLT_MAX=4565
-# WARN_ZONE=4500
-# STOP_ZONE=4530
-# HARD_RED=4570
-# FAILSAFE=4575
-# FAILSAFE_RECOVER_MV=4200
-# FV_TARGET=4560         # FV_MAX 写入值（必须 >= SETPOINT）
+# ---- 恒压目标与过压保护（15T 单芯 1S，单位 mV；原厂满充 4485mV）----
+# SETPOINT=4490          # 恒压目标
+# PPS_SETPOINT=4480      # 三方 PPS 目标
+# VOLT_MAX=4495
+# WARN_ZONE=4430
+# STOP_ZONE=4460
+# HARD_RED=4495
+# FAILSAFE=4500          # 电芯过压红线（留 15mV 保护带）
+# FAILSAFE_RECOVER_MV=4150
+# FV_TARGET=4490         # FV_MAX 写入值（必须 >= SETPOINT）
 
 # ---- 内核钩子（需 cvchg.ko；仅 ENGAGE 接管期、非高温、非 failsafe 时置 1，其余态一律清 0）----
 # FULL_HOOK_ENABLE=0     # 1=接管期拦截内核 CHG_FULL_VOTER/CHG_FULL_COOL_VOTER 满充票
 # FULL_HOOK_MAX_TEMP=500 # 钩子温度安全阀（0.1°C；>=此值立即关钩子，范围 300..500）
 # LADDER_HOOK_ENABLE=1   # 1=接管期改写三方 PPS/UFCS 阶梯曲线末档 target_vbat
-# LADDER_MV_MARGIN=15    # 阶梯末档 = min(eff_setpoint + margin, FAILSAFE-5)（PPS 默认 4565mV / UFCS 4570mV，钳在 4400..4590）
+# LADDER_MV_MARGIN=15    # 阶梯末档 = min(eff_setpoint + margin, FAILSAFE-5)（15T PPS=4495mV / UFCS=4495mV，钳在 4400..4520）
 
 # ---- Timer Reset 防 270min 超时断充（仅 UFCS 有效，禁止对 PPS 触发）----
 # 触发前先撤 UFCS_CURR 并临时置 VOOC_DISABLE=1（结束后恢复），防双协议头切 SVOOC。
